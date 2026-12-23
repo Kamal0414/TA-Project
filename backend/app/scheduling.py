@@ -117,7 +117,8 @@ def _rank_key(ctx, start):
 
 
 def find_slots(s, *, skill_ids, level, date_from: date, date_to: date, duration_minutes=60,
-               panel_id=None, panelist_id=None, exclude_id=None, now=None, limit=None):
+               panel_id=None, panelist_id=None, exclude_id=None, candidate_id=None, min_remaining=1,
+               now=None, limit=None):
     """Eligible (slot, panelist) pairs, earliest first, best-ranked panelist first per time.
     Dates are inclusive, in the business timezone."""
     now = now or m.utcnow()
@@ -130,14 +131,22 @@ def find_slots(s, *, skill_ids, level, date_from: date, date_to: date, duration_
         query = query.where(m.User.id == panelist_id)
     contexts = [load_context(s, u, exclude_id) for u in s.scalars(query)]
 
+    busy = []
+    if candidate_id is not None:
+        busy = [(i.start_at, i.end_at) for i in s.scalars(select(m.Interview).where(
+            m.Interview.candidate_id == candidate_id, m.Interview.status.in_(RESERVING)))
+            if i.id != exclude_id]
+
     tz = ZoneInfo(rule.business_timezone)
     start = datetime.combine(date_from, time(), tz).astimezone(timezone.utc)
     stop = datetime.combine(date_to + timedelta(days=1), time(), tz).astimezone(timezone.utc)
     slots = []
     while start < stop:
         end = start + timedelta(minutes=duration_minutes)
-        ok = [c for c in contexts
-              if not violations(c, rule, holidays, skill_ids, level, start, end, now)]
+        free = not any(a < end and b > start for a, b in busy)
+        ok = [c for c in contexts if free
+              and not violations(c, rule, holidays, skill_ids, level, start, end, now)
+              and c.user.profile.weekly_cap - load_counts(c, start)[1] >= min_remaining]
         for c in sorted(ok, key=lambda c: _rank_key(c, start)):
             daily, weekly = load_counts(c, start)
             p = c.user.profile
@@ -150,9 +159,10 @@ def find_slots(s, *, skill_ids, level, date_from: date, date_to: date, duration_
 
 
 def book(session_factory, *, candidate_id, round_id, panelist_id, recruiter_id, start,
-         requested_at=None, now=None):
+         requested_at=None, now=None, interview_id=None, after=None):
     """Re-validate and insert a PENDING interview in one locked transaction. Returns its id.
-    SQLite: BEGIN IMMEDIATE serialises writers. PostgreSQL: row locks on panelist and candidate."""
+    With interview_id, reschedules that interview. after(session, interview) runs in the same
+    transaction. SQLite: BEGIN IMMEDIATE serialises writers. PostgreSQL: row locks on panelist and candidate."""
     if start.tzinfo is None:
         raise SchedulingError(["naive_datetime"])
     now = now or m.utcnow()
@@ -161,23 +171,34 @@ def book(session_factory, *, candidate_id, round_id, panelist_id, recruiter_id, 
         candidate = s.get(m.Candidate, candidate_id, with_for_update=True)
         rnd = s.get(m.InterviewRound, round_id)
         profile = s.get(m.PanelistProfile, panelist_id, with_for_update=True)
+        current = s.get(m.Interview, interview_id) if interview_id else None
+        if interview_id and (not current or current.status not in (m.Status.PENDING, m.Status.ACCEPTED)):
+            raise SchedulingError(["not_reschedulable"])
         if not (candidate and rnd and profile):
             raise SchedulingError(["not_found"])
         start = start.astimezone(timezone.utc)
         end = start + timedelta(minutes=rnd.duration_minutes)
-        reasons = violations(load_context(s, profile.user), s.get(m.SchedulingRule, 1),
+        reasons = violations(load_context(s, profile.user, interview_id), s.get(m.SchedulingRule, 1),
                              set(s.scalars(select(m.BusinessHoliday.day))),
                              [rnd.skill_id], rnd.level, start, end, now)
         if s.scalar(select(m.Interview.id).where(
                 m.Interview.candidate_id == candidate_id, m.Interview.status.in_(RESERVING),
-                m.Interview.start_at < end, m.Interview.end_at > start).limit(1)):
+                m.Interview.start_at < end, m.Interview.end_at > start,
+                m.Interview.id != (interview_id or 0)).limit(1)):
             reasons.append("candidate_conflict")
         if reasons:
             raise SchedulingError(reasons)
-        interview = m.Interview(candidate_id=candidate_id, round_id=round_id,
-                                panelist_id=panelist_id, recruiter_id=recruiter_id,
-                                start_at=start, end_at=end, created_at=now,
-                                requested_at=requested_at or now)
-        s.add(interview)
+        if current:
+            interview = current
+            interview.panelist_id, interview.start_at, interview.end_at = panelist_id, start, end
+            interview.status, interview.responded_at = m.Status.PENDING, None
+        else:
+            interview = m.Interview(candidate_id=candidate_id, round_id=round_id,
+                                    panelist_id=panelist_id, recruiter_id=recruiter_id,
+                                    start_at=start, end_at=end, created_at=now,
+                                    requested_at=requested_at or now)
+            s.add(interview)
         s.flush()
+        if after:
+            after(s, interview)
         return interview.id
