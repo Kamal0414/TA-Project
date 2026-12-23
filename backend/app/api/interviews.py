@@ -46,12 +46,13 @@ def list_panelists(skill_id: int | None = None, level: int = 1, min_remaining: i
 def calendar(panelist_id: int, s=Depends(get_db), user=Depends(current_user)):
     if user.role == P and user.id != panelist_id:
         raise HTTPException(403, "Not your calendar")
-    get_or_404(s, m.PanelistProfile, panelist_id)
+    profile = get_or_404(s, m.PanelistProfile, panelist_id)
 
     def rows(model):
         return s.scalars(select(model).where(model.panelist_id == panelist_id))
 
     return dict(
+        timezone=profile.user.timezone, daily_cap=profile.daily_cap, weekly_cap=profile.weekly_cap,
         availability=[dict(weekday=w.weekday, start_time=w.start_time, end_time=w.end_time)
                       for w in rows(m.Availability)],
         blocks=[dict(id=b.id, start=b.start_at, end=b.end_at,

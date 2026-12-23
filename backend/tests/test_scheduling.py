@@ -187,7 +187,7 @@ def test_seed_and_reset(tmp_path, offset):
         seed(engine, now=now)
     seed(engine, reset=True, now=now)
     with Session() as s:
-        assert s.scalar(select(func.count(m.Interview.id))) == 18
+        assert s.scalar(select(func.count(m.Interview.id))) >= 18
         assert set(s.scalars(select(m.Interview.status))) == set(m.Status)
         assert set(s.scalars(select(m.User.role))) == set(m.Role)
         for model in (m.Feedback, m.Notification, m.CalendarBlock, m.AuditLog):

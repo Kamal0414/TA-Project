@@ -35,7 +35,8 @@ JOBS = [
 CANDIDATES = ["John Doe", "Jane Smith", "Alex Johnson", "Maria Garcia", "Wei Zhang",
               "Fatima Ali", "Lucas Silva", "Aisha Khan", "Noah Meyer", "Sofia Lopez",
               "Ravi Kumar", "Emma Wilson", "Kenji Sato", "Nina Petrova", "Daniel Cohen",
-              "Grace Lee", "Marco Bianchi", "Zara Ahmed"]
+              "Grace Lee", "Marco Bianchi", "Zara Ahmed", "Ivan Horvat", "Leila Haddad",
+              "Oscar Lindqvist", "Mei Tanaka", "Pedro Alves"]
 S = m.Status
 # (from day, to day, final status), relative to today
 PLAN = [(-18, -14, S.COMPLETED), (-16, -12, S.COMPLETED), (-13, -9, S.COMPLETED),
@@ -109,10 +110,13 @@ def seed(engine, reset=False, now=None):
         s.add_all(candidates)
 
     past = now - timedelta(days=45)  # lets the engine validate historical bookings too
-    for n, (lo, hi, status) in enumerate(PLAN):
-        rnd, recruiter_id = rounds[n % len(rounds)]
+    plan = [(*row, rounds[n % len(rounds)], None) for n, row in enumerate(PLAN)]
+    monday = -today.weekday()  # fill one panelist's current week so "overloaded" has an example
+    plan += [(monday + d, monday + d, None, rounds[d % 2], people[-1].id) for d in range(5)]
+    for n, (lo, hi, status, (rnd, recruiter_id), panelist_id) in enumerate(plan):
         with Session() as s:
             slots = find_slots(s, skill_ids=[rnd.skill_id], level=rnd.level, now=past,
+                               panelist_id=panelist_id,
                                date_from=today + timedelta(days=lo),
                                date_to=today + timedelta(days=hi))
         if not slots:
@@ -120,6 +124,7 @@ def seed(engine, reset=False, now=None):
         # spread across the window and working hours
         slot = [x for x in slots if x.start >= slots[0].start + timedelta(hours=n % 4)] or slots
         slot = slot[0]
+        status = status or (S.COMPLETED if slot.end < now else S.ACCEPTED)
         booked = min(now, slot.start) - timedelta(days=2, hours=n)
         iid = book(Session, candidate_id=candidates[n].id, round_id=rnd.id,
                    panelist_id=slot.panelist_id, recruiter_id=recruiter_id, start=slot.start,

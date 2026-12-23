@@ -167,6 +167,7 @@ def test_reports_match_database_and_reset(api):
     assert rep["kpis"]["cancellation_rate"] == round(
         100 * statuses.count(m.Status.CANCELLED) / len(statuses), 1)
     assert sum(rep["by_technology"].values()) == len(statuses)
+    assert "James Okafor" in rep["overloaded"]
     csv = api.c.get("/api/reports/interviews.csv", headers=manager)
     assert len(csv.text.strip().splitlines()) == len(statuses) + 1
     new_booking(api)
